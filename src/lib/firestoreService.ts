@@ -185,9 +185,32 @@ export async function fetchSiteContent(): Promise<SiteContent> {
 }
 
 // Admin Seeding
+function toMillis(ts: any): number {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === "function") return ts.toMillis();
+  if (typeof ts.seconds === "number") return ts.seconds * 1000;
+  const parsed = Date.parse(String(ts));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
 export async function seedDefaultData(force = false): Promise<boolean> {
   try {
-    const existingProducts = await getDocs(collection(db, "products"));
+    const [
+      existingProducts,
+      existingSlides,
+      existingServices,
+      existingTestimonials,
+      existingBlogPosts,
+      existingSiteContent,
+    ] = await Promise.all([
+      getDocs(collection(db, "products")),
+      getDocs(collection(db, "slides")),
+      getDocs(collection(db, "services")),
+      getDocs(collection(db, "testimonials")),
+      getDocs(collection(db, "blogPosts")),
+      getDoc(doc(db, "siteContent", "main")),
+    ]);
+
     if (!force && !existingProducts.empty) {
       return false;
     }
@@ -195,22 +218,56 @@ export async function seedDefaultData(force = false): Promise<boolean> {
     const batch = writeBatch(db);
     const now = serverTimestamp();
 
-    for (const p of DEFAULT_PRODUCTS) {
-      batch.set(doc(db, "products", p.id), { ...p, createdAt: now, updatedAt: now });
+    const seedCollection = <T extends { id: string }>(
+      colName: string,
+      items: T[],
+      existingIds: Set<string>
+    ) => {
+      for (const item of items) {
+        const { id, ...rest } = item;
+        const ref = doc(db, colName, id);
+        if (existingIds.has(id)) {
+          if (force) {
+            batch.update(ref, { ...rest, updatedAt: now });
+          }
+        } else {
+          batch.set(ref, { ...rest, createdAt: now, updatedAt: now });
+        }
+      }
+    };
+
+    seedCollection(
+      "products",
+      DEFAULT_PRODUCTS,
+      new Set(existingProducts.docs.map((d) => d.id))
+    );
+    seedCollection(
+      "slides",
+      DEFAULT_SLIDES,
+      new Set(existingSlides.docs.map((d) => d.id))
+    );
+    seedCollection(
+      "services",
+      DEFAULT_SERVICES,
+      new Set(existingServices.docs.map((d) => d.id))
+    );
+    seedCollection(
+      "testimonials",
+      DEFAULT_TESTIMONIALS,
+      new Set(existingTestimonials.docs.map((d) => d.id))
+    );
+    seedCollection(
+      "blogPosts",
+      DEFAULT_BLOG_POSTS,
+      new Set(existingBlogPosts.docs.map((d) => d.id))
+    );
+
+    if (force || !existingSiteContent.exists()) {
+      batch.set(doc(db, "siteContent", "main"), {
+        ...DEFAULT_SITE_CONTENT,
+        updatedAt: now,
+      });
     }
-    for (const s of DEFAULT_SLIDES) {
-      batch.set(doc(db, "slides", s.id), { ...s, createdAt: now, updatedAt: now });
-    }
-    for (const srv of DEFAULT_SERVICES) {
-      batch.set(doc(db, "services", srv.id), { ...srv, createdAt: now, updatedAt: now });
-    }
-    for (const t of DEFAULT_TESTIMONIALS) {
-      batch.set(doc(db, "testimonials", t.id), { ...t, createdAt: now, updatedAt: now });
-    }
-    for (const b of DEFAULT_BLOG_POSTS) {
-      batch.set(doc(db, "blogPosts", b.id), { ...b, createdAt: now, updatedAt: now });
-    }
-    batch.set(doc(db, "siteContent", "main"), { ...DEFAULT_SITE_CONTENT, updatedAt: now });
 
     await batch.commit();
     return true;
@@ -476,9 +533,19 @@ export async function createQuotationWithTracking(input: {
 
 export async function fetchQuotations(): Promise<Quotation[]> {
   try {
-    const q = query(collection(db, "quotations"), orderBy("createdAt", "desc"));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Quotation, "id">) }));
+    try {
+      const q = query(collection(db, "quotations"), orderBy("createdAt", "desc"));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Quotation, "id">) }));
+    } catch (orderedErr: any) {
+      if (orderedErr?.code === "failed-precondition") {
+        const snap = await getDocs(collection(db, "quotations"));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Quotation, "id">) }))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      }
+      throw orderedErr;
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, "quotations");
   }
@@ -571,9 +638,19 @@ export async function createOrderWithTracking(input: {
 
 export async function fetchOrders(): Promise<Order[]> {
   try {
-    const q = query(collection(db, "orders"), orderBy("createdAt", "desc"));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, "id">) }));
+    try {
+      const q = query(collection(db, "orders"), orderBy("createdAt", "desc"));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, "id">) }));
+    } catch (orderedErr: any) {
+      if (orderedErr?.code === "failed-precondition") {
+        const snap = await getDocs(collection(db, "orders"));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Order, "id">) }))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      }
+      throw orderedErr;
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, "orders");
   }
@@ -667,9 +744,19 @@ export async function updateOrderStatusAndSync(
 // Inventory Logs & Adjustments
 export async function fetchInventoryLogs(): Promise<InventoryLog[]> {
   try {
-    const q = query(collection(db, "inventoryLogs"), orderBy("createdAt", "desc"));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryLog, "id">) }));
+    try {
+      const q = query(collection(db, "inventoryLogs"), orderBy("createdAt", "desc"));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryLog, "id">) }));
+    } catch (orderedErr: any) {
+      if (orderedErr?.code === "failed-precondition") {
+        const snap = await getDocs(collection(db, "inventoryLogs"));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryLog, "id">) }))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      }
+      throw orderedErr;
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, "inventoryLogs");
   }

@@ -151,12 +151,16 @@ export default function AdminDashboard() {
   const loadAllData = async () => {
     try {
       setIsLoading(true);
-      const rawProducts = await getDocs(collection(db, "products"));
-      if (rawProducts.empty) {
-        await seedDefaultData(false);
+      try {
+        const rawProducts = await getDocs(collection(db, "products"));
+        if (rawProducts.empty) {
+          await seedDefaultData(false);
+        }
+      } catch (seedErr) {
+        console.error("Initial auto-seed skipped or failed:", seedErr);
       }
 
-      const [p, q, o, l, sl, sr, t, b, sc, ad] = await Promise.all([
+      const results = await Promise.allSettled([
         fetchProducts(),
         fetchQuotations(),
         fetchOrders(),
@@ -169,16 +173,52 @@ export default function AdminDashboard() {
         fetchAdmins(),
       ]);
 
-      setProducts(p);
-      setQuotations(q);
-      setOrders(o);
-      setInventoryLogs(l);
-      setSlides(sl);
-      setServices(sr);
-      setTestimonials(t);
-      setBlogPosts(b);
-      setSiteContent(sc);
-      setAdmins(ad);
+      const labels = [
+        "products",
+        "quotations",
+        "orders",
+        "inventoryLogs",
+        "slides",
+        "services",
+        "testimonials",
+        "blogPosts",
+        "siteContent",
+        "admins",
+      ];
+      const failedLabels: string[] = [];
+
+      const [p, q, o, l, sl, sr, t, b, sc, ad] = results.map((res, idx) => {
+        if (res.status === "fulfilled") return res.value;
+        console.error(`Failed loading ${labels[idx]}:`, res.reason);
+        failedLabels.push(labels[idx]);
+        return null;
+      }) as [
+        Product[] | null,
+        Quotation[] | null,
+        Order[] | null,
+        InventoryLog[] | null,
+        Slide[] | null,
+        ServiceItem[] | null,
+        Testimonial[] | null,
+        BlogPost[] | null,
+        SiteContent | null,
+        AdminUser[] | null,
+      ];
+
+      if (p) setProducts(p);
+      if (q) setQuotations(q);
+      if (o) setOrders(o);
+      if (l) setInventoryLogs(l);
+      if (sl) setSlides(sl);
+      if (sr) setServices(sr);
+      if (t) setTestimonials(t);
+      if (b) setBlogPosts(b);
+      if (sc) setSiteContent(sc);
+      if (ad) setAdmins(ad);
+
+      if (failedLabels.length > 0) {
+        showToast(`Failed loading from Firestore: ${failedLabels.join(", ")}`, "error");
+      }
     } catch (error: any) {
       console.error("Failed loading admin data:", error);
       showToast("Error loading data from Firestore.", "error");
@@ -733,10 +773,15 @@ export default function AdminDashboard() {
                 <div className="flex flex-wrap gap-3">
                   <button
                     onClick={async () => {
-                      await seedDefaultData(true);
-                      await loadAllData();
-                      await refreshSiteContent();
-                      showToast("Default catalog & CMS content restored to Firestore.", "success");
+                      try {
+                        await seedDefaultData(true);
+                        await loadAllData();
+                        await refreshSiteContent();
+                        showToast("Default catalog & CMS content restored to Firestore.", "success");
+                      } catch (err) {
+                        console.error("Restore default content failed:", err);
+                        showToast("Failed to restore default content to Firestore.", "error");
+                      }
                     }}
                     className="px-5 py-3 bg-amber-500 text-white rounded-xl text-xs font-bold uppercase tracking-widest hover:bg-amber-600 transition-colors"
                   >
